@@ -167,7 +167,7 @@ export const CAPRI_TOOLS: ToolDefinition[] = [
       properties: {
         appOrUrl: {
           type: 'string',
-          description: 'Name of the app or game (e.g. "lol", "cyberpunk", "palworld", "spotify", "youtube", "obs", "browser", "steam", "discord", "notepad", "calc") or a website name/URL (e.g. "github", "reddit", "https://example.com"). On Linux websites open in Firefox; use appOrUrl: "browser" (or "browser_search") to open a webpage rather than naming a specific browser. Use "music" for music on the preferred platform unless the user explicitly requests Spotify, YouTube Music, or YouTube.'
+          description: 'Name of the app or game (e.g. "lol", "cyberpunk", "palworld", "spotify", "youtube", "obs", "browser", "steam", "discord", "notepad", "calc") or a website name/URL (e.g. "github", "reddit", "https://example.com"). Websites open in the system default browser; use appOrUrl: "browser" (or "browser_search") to open a webpage rather than naming a specific browser. Use "music" for music on the preferred platform unless the user explicitly requests Spotify, YouTube Music, or YouTube.'
         },
         query: {
           type: 'string',

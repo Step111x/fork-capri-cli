@@ -280,10 +280,11 @@ export function launchLinuxApp(name: string): boolean {
 }
 
 /**
- * Opens a web URL in a browser. On Linux she prefers Firefox over the system default (which on this
- * setup is Chromium): give the target, query or a bare host and the helper builds the URL and launches
- * Firefox, falling back to the default handler if Firefox isn't installed. On Windows/macOS the default
- * handler is fine. `openWebUrl` is the single place all her web opens should go through.
+ * Opens a web URL in the system's default browser. Give a full URL, a bare host ("github",
+ * "example.com") or a search query ("search:foo"); the helper builds the final URL and hands it to
+ * the default handler (xdg-open on Linux, /usr/bin/open on macOS, start on Windows). The browser is
+ * whatever the OS default is (here: Firefox). `openWebUrl` is the single place all her web opens
+ * go through.
  */
 export function openWebUrl(target: string): boolean {
   const raw = String(target || '').trim()
@@ -297,14 +298,7 @@ export function openWebUrl(target: string): boolean {
       : isUrl
         ? `https://${raw.replace(/^\/+/, '')}`
         : `https://www.google.com/search?q=${encodeURIComponent(raw)}`
-  if (isLinux) {
-    for (const bin of ['firefox', 'firefox-esr']) {
-      const path = findOnPath(bin)
-      if (path) return detached(path, ['--new-tab', url])
-    }
-    // No Firefox: the system default handler
-    return detached('xdg-open', [url])
-  }
+  if (isLinux) return detached('xdg-open', [url])
   if (isMac) return detached('/usr/bin/open', [url])
   return detached('cmd.exe', ['/c', 'start', '', url])
 }
