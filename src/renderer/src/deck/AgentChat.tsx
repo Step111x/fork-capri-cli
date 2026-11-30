@@ -14,6 +14,10 @@ export const AgentChat: React.FC<AgentChatProps> = ({ transparent = false }) => 
   const tr = useT()
   const [promptInput, setPromptInput] = useState('')
   const chatScrollRef = useRef<HTMLDivElement>(null)
+  // Shell-style prompt history: Up/Down walk through past prompts like in a terminal
+  const [inputHistory, setInputHistory] = useState<string[]>([])
+  const historyIndexRef = useRef<number | null>(null)
+  const historyDraftRef = useRef('')
 
   const {
     projectPath,
@@ -142,10 +146,45 @@ export const AgentChat: React.FC<AgentChatProps> = ({ transparent = false }) => 
     commitAssistantMessage
   ])
 
+  // Shell-style prompt history: Up walks back through sent prompts, Down walks forward,
+  // and going past the newest restores the line being typed before you started browsing.
+  const handlePromptHistoryKey = (e: React.KeyboardEvent<HTMLInputElement>): boolean => {
+    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return false
+    if (!inputHistory.length) return false
+    const at = historyIndexRef.current
+    if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      if (at === null) {
+        historyDraftRef.current = promptInput
+        historyIndexRef.current = inputHistory.length - 1
+        setPromptInput(inputHistory[inputHistory.length - 1])
+      } else if (at > 0) {
+        historyIndexRef.current = at - 1
+        setPromptInput(inputHistory[at - 1])
+      }
+      return true
+    }
+    if (at === null) return false
+    e.preventDefault()
+    if (at < inputHistory.length - 1) {
+      historyIndexRef.current = at + 1
+      setPromptInput(inputHistory[at + 1])
+    } else {
+      historyIndexRef.current = null
+      setPromptInput(historyDraftRef.current)
+    }
+    return true
+  }
+
   const handleSend = async (e?: React.FormEvent, spoken?: string) => {
     if (e) e.preventDefault()
     const trimmed = (spoken ?? promptInput).trim()
     if (!trimmed || isRunning) return
+
+    // Remember it in the prompt history (skip an immediate duplicate), reset the cursor
+    setInputHistory((prev) => (prev[prev.length - 1] === trimmed ? prev : [...prev, trimmed].slice(-200)))
+    historyIndexRef.current = null
+    historyDraftRef.current = ''
 
     addUserMessage(trimmed)
     setPromptInput('')
@@ -374,6 +413,7 @@ export const AgentChat: React.FC<AgentChatProps> = ({ transparent = false }) => 
           aria-label={tr('chat_placeholder')}
           value={promptInput}
           onChange={(e) => setPromptInput(e.target.value)}
+          onKeyDown={(e) => { handlePromptHistoryKey(e) }}
           placeholder={
             isRunning ? tr('chat_placeholderBusy') : tr('chat_placeholder')
           }
