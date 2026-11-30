@@ -206,6 +206,8 @@ function withLanguageNote<T extends { role: string; content?: string }>(history:
 const SHORT_MAX_TOKENS = 1200
 const LONG_MAX_TOKENS = 4000
 const MAX_CONTINUATIONS = 2
+/** How many messages of the conversation are sent with each request (system prompt + recent turns) */
+const MAX_HISTORY_MESSAGES = 80
 
 /**
  * How long one answer from the model may take. A local model loading into a PC short on memory can
@@ -1879,11 +1881,12 @@ LANGUAGE RULE: ${langDirective}`
     })
     memoryService.recordTurn('user', prompt.trim())
 
-    // Keep history within token boundaries (up to 20 messages)
-    if (this.conversationHistory.length > 20) {
+    // Keep history within a sane number of turns. Cloud models have very large context windows,
+    // so 80 messages keeps a real conversation in view instead of dropping it after 20.
+    if (this.conversationHistory.length > MAX_HISTORY_MESSAGES) {
       this.conversationHistory = [
         this.conversationHistory[0],
-        ...this.conversationHistory.slice(this.conversationHistory.length - 19)
+        ...this.conversationHistory.slice(this.conversationHistory.length - (MAX_HISTORY_MESSAGES - 1))
       ]
     }
 
