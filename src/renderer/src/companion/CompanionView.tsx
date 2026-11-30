@@ -82,6 +82,10 @@ export const CompanionView: React.FC = () => {
   const isScriptPlayingRef = useRef(false)
   const [scriptLook, setScriptLook] = useState<'ojos' | 'ojos2' | 'closed' | 'thinking' | 'asustada' | null>(null)
   const [inputText, setInputText] = useState('')
+  // Sent prompts, like a shell history: Up/Down arrows walk through them in the chat input
+  const [promptHistory, setPromptHistory] = useState<string[]>([])
+  const historyIndexRef = useRef<number | null>(null) // null = editing a fresh line, else position from the end
+  const draftBeforeHistoryRef = useRef('')
   const [isExecuting, setIsExecuting] = useState(false)
   const [isSpeaking, setIsSpeaking] = useState(false)
   const [isSynthesizingVoice, setIsSynthesizingVoice] = useState(false)
@@ -1984,9 +1988,46 @@ export const CompanionView: React.FC = () => {
   handleSendMessageRef.current = (t: string) => {
     handleSendMessage(t)
   }
+  // Shell-style prompt history: Up walks back through sent prompts, Down walks forward,
+  // and going past the newest restores the line being typed before you started browsing.
+  const handlePromptHistoryKey = (e: React.KeyboardEvent<HTMLInputElement>): boolean => {
+    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return false
+    if (!promptHistory.length) return false
+    const at = historyIndexRef.current
+    if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      if (at === null) {
+        draftBeforeHistoryRef.current = inputText
+        historyIndexRef.current = promptHistory.length - 1
+        setInputText(promptHistory[promptHistory.length - 1])
+      } else if (at > 0) {
+        historyIndexRef.current = at - 1
+        setInputText(promptHistory[at - 1])
+      }
+      // At the oldest entry: stay there
+      return true
+    }
+    // ArrowDown
+    if (at === null) return false
+    e.preventDefault()
+    if (at < promptHistory.length - 1) {
+      historyIndexRef.current = at + 1
+      setInputText(promptHistory[at + 1])
+    } else {
+      // Past the newest: back to the draft you were writing
+      historyIndexRef.current = null
+      setInputText(draftBeforeHistoryRef.current)
+    }
+    return true
+  }
   const handleSendMessage = async (textToSend?: string) => {
     const text = (textToSend || inputText).trim()
     if (!text || isExecuting) return
+
+    // Remember it in the prompt history (skip an immediate duplicate), and reset the cursor
+    setPromptHistory((prev) => (prev[prev.length - 1] === text ? prev : [...prev, text].slice(-200)))
+    historyIndexRef.current = null
+    draftBeforeHistoryRef.current = ''
 
     // A new prompt from the user interrupts whatever Capri was saying (and what was queued)
     interruptSpeech()
@@ -2204,6 +2245,7 @@ export const CompanionView: React.FC = () => {
                       }
                       disabled={isExecuting || isRecordingVoice || isProcessingVoice}
                       onKeyDown={(e) => {
+                        if (handlePromptHistoryKey(e)) return
                         if (e.key === 'Escape') {
                           setIsDesktopChatOpen(false)
                         }
@@ -2332,6 +2374,7 @@ export const CompanionView: React.FC = () => {
                       }
                       disabled={isExecuting || isRecordingVoice || isProcessingVoice}
                       onKeyDown={(e) => {
+                        if (handlePromptHistoryKey(e)) return
                         if (e.key === 'Escape') {
                           setIsDesktopChatOpen(false)
                         }
