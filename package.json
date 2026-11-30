@@ -31,6 +31,7 @@
     "build": "electron-vite build",
     "dist:win": "electron-vite build && electron-builder --win",
     "dist:linux": "electron-vite build && electron-builder --linux",
+    "dist:rpm": "electron-vite build && electron-builder --linux rpm",
     "build:mac-helper": "node scripts/build-mac-helper.mjs",
     "dist:mac": "npm run build:mac-helper && electron-vite build && electron-builder --mac --arm64",
     "test:mac": "node tests/run.mjs",

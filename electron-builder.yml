@@ -41,9 +41,12 @@ extraResources:
       - capri_voice/voice_config.example.json
 
 linux:
-  # Only .deb: an AppImage needs FUSE 2, which distros like Kali no longer ship
+  # Only .deb + .rpm + tar.gz: an AppImage needs FUSE 2, which distros like Kali no longer ship
   target:
     - target: deb
+      arch: [x64]
+    # Fedora / RHEL / ALT Linux and other rpm-based distros
+    - target: rpm
       arch: [x64]
     # For any other distribution: extract it and run capridesktop
     - target: tar.gz
@@ -80,6 +83,16 @@ deb:
     - wmctrl
     - playerctl
     - python3-venv
+
+# Fedora / RHEL / ALT Linux. The shared-library requirements (libgtk, nss, asound, libX*, ...) are
+# taken straight from the packaged binaries by --rpm-autoreqprov, so they use the correct soname for
+# each distro instead of a hard-coded name (libnss3 vs libnss, libasound vs libalsa, ...). Only the
+# non-library helper below is named.
+rpm:
+  fpm:
+    - --rpm-autoreqprov
+  depends:
+    - xdg-utils
 
 win:
   target:
