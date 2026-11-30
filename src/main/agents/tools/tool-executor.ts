@@ -493,66 +493,105 @@ export class ToolExecutor {
     return path.join(cwd, resolved)
   }
 
+  /**
+   * Answers a factual question from the web. Instead of returning bare links (which she can't read
+   * out), it gathers actual text: Wikipedia's search + summary extract (in the query's language) and
+   * DuckDuckGo's Instant Answer. The result text is what the model turns into her own answer.
+   * The DuckDuckGo HTML page is no longer scraped: it answers bots with a 202 anomaly page.
+   */
   public static async webSearch(query: string): Promise<{ success: boolean; output: string }> {
-    try {
-      const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`
-      const resp = await fetch(url, {
-        headers: {
-          'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
-        },
-        signal: AbortSignal.timeout(10000)
-      })
+    const q = String(query || '').trim()
+    if (!q) return { success: false, output: 'Error: no search query provided.' }
+    const UA = 'CapriDesktop/1.0 (+https://github.com/nunezValen/CapriDesktop)'
+    const sections: string[] = []
 
-      if (!resp.ok) {
-        return { success: false, output: `Search request failed with HTTP ${resp.status}` }
-      }
-
-      const html = await resp.text()
-      const blocks = html.split('<div class="result results_links results_links_deep web-result ">')
-      const results: { title: string; snippet: string; url: string }[] = []
-
-      for (const b of blocks.slice(1, 7)) {
-        const titleMatch = b.match(/<a[^>]+class="result__snippet[^>]*>([\s\S]*?)<\/a>/i)
-        const linkMatch = b.match(/<a[^>]+class="result__url[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/i)
-        const snippet = titleMatch ? titleMatch[1].replace(/<[^>]+>/g, '').trim() : ''
-        const title = linkMatch ? linkMatch[2].replace(/<[^>]+>/g, '').trim() : ''
-        let link = linkMatch ? linkMatch[1].trim() : ''
-
-        if (link.includes('uddg=')) {
-          try {
-            const raw = link.split('uddg=')[1].split('&')[0]
-            link = decodeURIComponent(raw)
-          } catch {}
+    // 1) Wikipedia: search the query, then read the top article's summary. Try the query's script's
+    // language first (ru for Cyrillic, etc.), then English, so short factual questions get real text.
+    const hasCyrillic = /[\u0400-\u04FF]/.test(q)
+    const langs = hasCyrillic ? ['ru', 'en'] : ['en']
+    for (const lang of langs) {
+      try {
+        const sRes = await fetch(
+          `https://${lang}.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(q)}&format=json&srlimit=3&origin=*`,
+          { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(10000) }
+        )
+        if (!sRes.ok) continue
+        const sJson = (await sRes.json()) as { query?: { search?: { title?: string; snippet?: string }[] } }
+        const hits = (sJson.query?.search || []).filter((h) => h.title)
+        if (!hits.length) continue
+        // The search snippets are query-relevant even when a broad article ranks first; include them
+        const snippetLines = hits
+          .slice(0, 3)
+          .map((h) => `- ${h.title}: ${String(h.snippet || '').replace(/<[^>]+>/g, '').trim()}`)
+          .filter((l) => l.length > 4)
+        for (const hit of hits.slice(0, 3)) {
+          const title = String(hit.title)
+          const eRes = await fetch(
+            `https://${lang}.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(title)}?redirect=true`,
+            { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(10000) }
+          )
+          if (!eRes.ok) continue
+          const eJson = (await eRes.json()) as { extract?: string; content_urls?: { desktop?: { page?: string } } }
+          const extract = String(eJson.extract || '').trim()
+          if (extract) {
+            const page = eJson.content_urls?.desktop?.page || `https://${lang}.wikipedia.org/wiki/${encodeURIComponent(title)}`
+            sections.push(`[${lang.toUpperCase()} Wikipedia — ${title}]\n${extract}\nSource: ${page}`)
+          }
         }
+        if (snippetLines.length) sections.push(`[${lang.toUpperCase()} Wikipedia search hits]\n${snippetLines.join('\n')}`)
+        if (sections.length) break
+      } catch {
+        // try the next language / source
+      }
+    }
 
-        if (title || snippet) {
-          results.push({ title: title || 'Result', snippet, url: link })
+    // 2) DuckDuckGo Instant Answer (works without scraping the HTML page)
+    if (sections.length < 2) {
+      try {
+        const dRes = await fetch(`https://api.duckduckgo.com/?q=${encodeURIComponent(q)}&format=json&no_html=1&skip_disambig=1`, {
+          headers: { 'User-Agent': UA },
+          signal: AbortSignal.timeout(10000)
+        })
+        if (dRes.ok) {
+          const dJson = (await dRes.json()) as { AbstractText?: string; AbstractURL?: string; Answer?: string; Definition?: string }
+          const text = String(dJson.Answer || dJson.AbstractText || dJson.Definition || '').trim()
+          if (text) sections.push(`[DuckDuckGo]\n${text}${dJson.AbstractURL ? `\nSource: ${dJson.AbstractURL}` : ''}`)
         }
+      } catch {
+        // no instant answer
       }
+    }
 
-      if (results.length === 0) {
-        return { success: true, output: `No web results found for "${query}".` }
+    if (!sections.length) {
+      return {
+        success: true,
+        output: `No readable web result found for "${q}". Tell {name} plainly that you could not find a reliable answer, and do not invent one.`
       }
-
-      const formatted = results
-        .map((r, i) => `[${i + 1}] ${r.title}\nURL: ${r.url}\nSummary: ${r.snippet}`)
-        .join('\n\n')
-
-      return { success: true, output: `Web search results for "${query}":\n\n${formatted}` }
-    } catch (err: any) {
-      return { success: false, output: `Web search error: ${err?.message || err}` }
+    }
+    return {
+      success: true,
+      output: `Web findings for "${q}" (use this text to answer in your own words, do not just paste it):\n\n${sections.join('\n\n')}`
     }
   }
 
   public static async fetchWebPage(url: string): Promise<{ success: boolean; output: string }> {
     try {
       const targetUrl = /^https?:\/\//i.test(url) ? url : `https://${url}`
+      // Wikipedia blocks generic/anonymous scrapes (401/403): use its clean REST summary instead
+      const wiki = targetUrl.match(/^https?:\/\/([a-z-]+)\.wikipedia\.org\/wiki\/(.+?)(?:[?#].*)?$/i)
+      if (wiki) {
+        const api = `https://${wiki[1]}.wikipedia.org/api/rest_v1/page/summary/${wiki[2]}?redirect=true`
+        const res = await fetch(api, { headers: { 'User-Agent': 'CapriDesktop/1.0 (+https://github.com/nunezValen/CapriDesktop)' }, signal: AbortSignal.timeout(12000) })
+        if (res.ok) {
+          const j = (await res.json()) as { extract?: string; title?: string }
+          if (j.extract) return { success: true, output: `Content from ${targetUrl}:\n\n${j.extract}` }
+        }
+      }
       const resp = await fetch(targetUrl, {
         headers: {
+          // A normal browser UA plus a real identifier: anonymous requests are refused by many sites
           'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+            'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36 CapriDesktop/1.0',
           Accept: 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8'
         },
         signal: AbortSignal.timeout(12000)
