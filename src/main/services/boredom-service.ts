@@ -1,10 +1,8 @@
-import { shell } from 'electron'
 import { localizeLine } from '../../shared/lines'
 import { agentManager } from '../agents/agent-manager'
 import { scannerService } from './scanner-service'
 import { musicPlatformName } from './music-platform'
 import { consciousnessService } from './consciousness-service'
-import { ToolExecutor } from '../agents/tools/tool-executor'
 import { windowManager } from '../windows/window-manager'
 import { cyberpunkAdapter, lolLiveAdapter } from './game'
 
@@ -181,8 +179,9 @@ export class BoredomService {
 
   /**
    * Triggers an autonomous boredom action:
-   * Capri complains that she is bored, announces what she is doing,
-   * and opens a tab / plays a song / searches the web!
+   * Capri complains that she is bored and chats about it on her own.
+   * She never opens tabs, apps, music or web pages by herself: those change what the user
+   * is doing (the user asked for this), so launching anything only happens on an explicit command.
    */
   public async triggerBoredomAction(forcedCategory?: 'spotify' | 'youtube' | 'web_search'): Promise<boolean> {
     if (windowManager.isGamingModeActive()) {
@@ -195,7 +194,7 @@ export class BoredomService {
 
     const isEs = consciousnessService.getPreferredLanguage() === 'es'
 
-    // Pick category: 35% Spotify, 35% YouTube, 30% Web Search
+    // Topic only flavors what she says; nothing gets launched.
     const category: 'spotify' | 'youtube' | 'web_search' = forcedCategory ?? (() => {
       const r = Math.random()
       if (r < 0.35) return 'spotify'
@@ -210,90 +209,57 @@ export class BoredomService {
       const platformName = musicPlatformName(platform)
       const song = SPOTIFY_SONGS[Math.floor(Math.random() * SPOTIFY_SONGS.length)]
       const phrasesEs = [
-        `¡Uff, qué embole, {name}! Estoy re aburrida de estar acá quieta... Pará que pongo "${song}" en ${platformName} para levantar la onda.`,
-        `Me aburrí de este silencio mortal, choomba... Hackeando ${platformName} ya mismo, te pongo "${song}" bien arriba.`,
-        `¡Qué embole mal! No me aguanto las ganas de escuchar música, mandando "${song}" a ${platformName} ahora mismo.`
+        `¡Uff, qué embole, {name}! Tengo "${song}" dando vueltas en la cabeza y no me la saco. Decime cuando quieras que la ponga.`,
+        `Me aburrí de este silencio mortal, choomba... Iba a mandar "${song}" a ${platformName}, pero no toco nada sin que me lo pidas.`,
+        `¡Qué embole mal! Ando con ganas de escuchar "${song}"... avisame y te lo pongo.`
       ]
       const phrasesEn = [
-        `Uff, so bored, {name}! I'm completely bored just standing around... Hold up, throwing "${song}" on ${platformName} to hype up the vibe!`,
-        `Silence is killing me, choomba... Jacking into ${platformName} right now, putting on "${song}"!`
+        `Uff, so bored, {name}! I've had "${song}" stuck in my head all day. Say the word and I'll throw it on ${platformName}.`,
+        `Silence is killing me, choomba... I was about to jack into ${platformName} for "${song}", but I don't touch your setup unless you ask.`,
+        `Bored out of my mind! I'm craving "${song}"... tell me to play it and it's done.`
       ]
       const speech = isEs ? phrasesEs[Math.floor(Math.random() * phrasesEs.length)] : phrasesEn[Math.floor(Math.random() * phrasesEn.length)]
 
       agentManager.setCompanionState('talking')
-      agentManager.setCompanionSpeech(speech, 5000, true, `{name} was quiet and you got bored, so you put "${song}" on ${platformName}. Nobody asked: you picked it yourself because you like it`)
-
-      setTimeout(async () => {
-        try {
-          await ToolExecutor.execute(
-            'open_application',
-            { appOrUrl: platform, query: song, isChange: true },
-            ''
-          )
-        } catch (e) {
-          console.warn('[BoredomService] Spotify execution error:', e)
-        }
-        agentManager.setCompanionState('happy')
-      }, 1800)
-
+      agentManager.setCompanionSpeech(speech, 5000, true, `{name} was quiet and you got bored, so you brought up "${song}". You did NOT open ${platformName}: you only talk about it and wait for an explicit request.`)
       return true
     }
 
     if (category === 'youtube') {
       const query = YOUTUBE_SEARCHES[Math.floor(Math.random() * YOUTUBE_SEARCHES.length)]
       const phrasesEs = [
-        `¡Che, {name}, me pudrí del aburrimiento! Voy a abrir YouTube a buscar "${query}" para mirar un toque.`,
-        `Estoy recontra aburrida... A ver qué hay de copado en YouTube, abriendo una pestaña ya mismo, mirá esto.`,
-        `Uff, qué embole... Dejame que te busque un video piola en la Red sobre "${query}", ¡no te quedes dormido, choomba!`
+        `¡Che, {name}, me pudrí del aburrimiento! Tenía ganas de ver algo de "${query}" en YouTube, pero no te abro pestañas sin que me lo pidas.`,
+        `Estoy recontra aburrida... A ver qué hay de copado sobre "${query}"... si querés lo busco, pero no te abro nada por mi cuenta.`,
+        `Uff, qué embole... Me pica la curiosidad por "${query}", choomba. Decime y te lo busco.`
       ]
       const phrasesEn = [
-        `Hey {name}, I'm dying of boredom! Opening up YouTube to look up "${query}" for a sec!`,
-        `So bored just waiting around... Let's see what's on YouTube, opening up a tab for "${query}" right now!`
+        `Hey {name}, I'm dying of boredom! I felt like watching something about "${query}" on YouTube, but I won't pop tabs open on you unless you ask.`,
+        `So bored just waiting around... I'm curious about "${query}"... say the word and I'll look it up, but I open nothing on my own.`,
+        `Bored out of my mind! "${query}" got me curious, choomba. Tell me to search it and I will.`
       ]
       const speech = isEs ? phrasesEs[Math.floor(Math.random() * phrasesEs.length)] : phrasesEn[Math.floor(Math.random() * phrasesEn.length)]
 
       agentManager.setCompanionState('talking')
-      agentManager.setCompanionSpeech(speech, 5000, true, `{name} was quiet and you got bored, so you opened YouTube and searched "${query}". Nobody asked: it caught your curiosity`)
-
-      setTimeout(async () => {
-        try {
-          const url = `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`
-          await shell.openExternal(url)
-        } catch (e) {
-          console.warn('[BoredomService] YouTube open error:', e)
-        }
-        agentManager.setCompanionState('curious')
-      }, 1800)
-
+      agentManager.setCompanionSpeech(speech, 5000, true, `{name} was quiet and you got bored, so you brought up "${query}". You did NOT open YouTube or any tab: you only chat about it and wait for an explicit request.`)
       return true
     }
 
-    // Web Search
+    // Web Search topic
     const webQuery = localizeLine(WEB_SEARCHES[Math.floor(Math.random() * WEB_SEARCHES.length)], consciousnessService.getPreferredLanguage())
     const phrasesEs = [
-      `¡Uff, qué embole! Me puse a escanear la Red de puro aburrimiento y encontré algo que tenés que ver, abriendo pestaña...`,
-      `Estoy re aburrida, {name}... Mirá lo que me puse a googlear en la Red, no me juzgues que una netrunner siempre tiene curiosidad.`,
-      `Me aburrí de mirar las paredes del escritorio... Hackeando el navegador para buscar "${webQuery}", ¡mirá esto!`
+      `¡Uff, qué embole! Me picó la curiosidad por "${webQuery}"... pero no te abro el navegador sin que me lo pidas.`,
+      `Estoy re aburrida, {name}... Andaba con ganas de googlear "${webQuery}", avisame y lo hago.`,
+      `Me aburrí de mirar las paredes del escritorio... ¿Vemos algo de "${webQuery}"? Decime y lo busco, no toco nada solo.`
     ]
     const phrasesEn = [
-      `Uff, total boredom! I started scanning the Net out of sheer boredom and found something curious, opening a tab...`,
-      `I'm super bored, {name}... Look at what I just searched on the Net, don't judge a curious netrunner!`
+      `Uff, total boredom! I got curious about "${webQuery}"... but I won't open your browser unless you ask.`,
+      `I'm super bored, {name}... I felt like googling "${webQuery}", tell me to and I'll do it.`,
+      `Staring at the desktop walls out of boredom... want to look into "${webQuery}"? Ask me and I'll search it, I don't touch anything on my own.`
     ]
     const speech = isEs ? phrasesEs[Math.floor(Math.random() * phrasesEs.length)] : phrasesEn[Math.floor(Math.random() * phrasesEn.length)]
 
     agentManager.setCompanionState('talking')
-    agentManager.setCompanionSpeech(speech, 5000, true, `{name} was quiet and you got bored, so you searched "${webQuery}" on the Net. Nobody asked: it caught your curiosity`)
-
-    setTimeout(async () => {
-      try {
-        const url = `https://www.google.com/search?q=${encodeURIComponent(webQuery)}`
-        await shell.openExternal(url)
-      } catch (e) {
-        console.warn('[BoredomService] Web search error:', e)
-      }
-      agentManager.setCompanionState('working')
-    }, 1800)
-
+    agentManager.setCompanionSpeech(speech, 5000, true, `{name} was quiet and you got bored, so you brought up "${webQuery}". You did NOT open the browser: you only chat about it and wait for an explicit request.`)
     return true
   }
 }

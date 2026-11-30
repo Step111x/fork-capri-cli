@@ -193,7 +193,7 @@ const RECOMMENDATION_REPEAT_MS = 15000
 const APP_LAUNCH_VERBS = 'abre|abrir|abr[ií]|abr[ií]me|abra|open|launch|inicia|inici[aá]|iniciar|lanz[aá]|arranc[aá]|entra\\s+a|jugar|juega|jug[aá]|play|ouvre|lance|öffne|starte|apri|avvia|открой|запусти'
 const APP_LAUNCH_VERB_START = new RegExp(`^(?:${APP_LAUNCH_VERBS})\\s+`, 'i')
 
-const GAMING_MAX_TOKENS = 120
+const GAMING_MAX_TOKENS = 300
 
 /** The language rule again, right before what the user just said */
 function withLanguageNote<T extends { role: string; content?: string }>(history: T[], directive: string): T[] {
@@ -203,8 +203,8 @@ function withLanguageNote<T extends { role: string; content?: string }>(history:
   return [...history.slice(0, lastUser), { role: 'system', content: directive } as T, ...history.slice(lastUser)]
 }
 
-const SHORT_MAX_TOKENS = 400
-const LONG_MAX_TOKENS = 1500
+const SHORT_MAX_TOKENS = 1200
+const LONG_MAX_TOKENS = 4000
 const MAX_CONTINUATIONS = 2
 
 /**
@@ -1760,7 +1760,7 @@ CRITICAL: If {name} asks about what you saw, how she/it looked, what you thought
     // The personality block isn't hardcoded here anymore, it comes from the new editable store
     // (Capri // Brain settings), which falls back to the original text. The rules below stay fixed.
     const systemPrompt = `${getSystemPromptPersona()}
-${isMac ? macGameContext.prompt() + deviceClockContext() + ' For routine actions, give one brief factual result; a natural choom or nova is welcome. Avoid repeated breaching/launch slogans and unsupported claims. Do not announce an action before it finishes. PLATFORM: macOS on Apple Silicon. Use macOS paths and commands. When asked to set or change system sound, execute mac_system and report its verified result; you are not limited to reading volume. Built-in Mac commands support system volume/mute, battery, disk space, OS info, common folders and settings pages. Do not claim to change Wi-Fi, Bluetooth, permissions or execute arbitrary system shell commands from chat; open the relevant settings page instead. Paint drawing, ShadowPlay, League/Cyberpunk integration and shell-command voice macros are unavailable; say so clearly when requested. Spotify uses the selected Mac provider; trust its error messages and never claim playback succeeded when a tool failed.' : ''}
+${isMac ? macGameContext.prompt() + deviceClockContext() + ' For routine actions, give one brief factual result; a natural choom or nova is welcome. Avoid repeated breaching/launch slogans and unsupported claims. Do not announce an action before it finishes. PLATFORM: macOS on Apple Silicon. Use macOS paths and commands. When asked to set or change system sound, execute mac_system and report its verified result; you are not limited to reading volume. Built-in Mac commands support system volume/mute, battery, disk space, OS info, common folders and settings pages. Do not claim to change Wi-Fi, Bluetooth, permissions or execute arbitrary system shell commands from chat; open the relevant settings page instead. Paint drawing, ShadowPlay, League/Cyberpunk integration and shell-command voice macros are unavailable; say so clearly when requested. Spotify uses the selected Mac provider; trust its error messages and never claim playback succeeded when a tool failed.' : 'PLATFORM: Linux (X11). Use bash commands and Unix paths via run_command: ls, cat, grep, find, ps, df, git, npm, etc. NEVER use Windows/PowerShell commands (dir, Get-ChildItem, PowerShell cmdlets) or Windows drive paths like C:\\Users. The home folder is ~ and the desktop is ~/Desktop. WEB BROWSER: Firefox is the browser to use. When you open a website or search, it opens in Firefox automatically; refer to it as Firefox, never Chromium or Chrome. When you run a command, tell {name} exactly what you ran and what it returned (including errors) in plain language. Do not open browsers, tabs, apps or pages unless {name} asks you to in the current message.'}
 ${voiceActingRules}
 ${lookRules}
 
@@ -2411,8 +2411,10 @@ LANGUAGE RULE: ${langDirective}`
       return
     }
 
-    // Git commands
-    if (lower.includes('git')) {
+    // Git commands. "github"/"gitlab" contain "git" but are websites, not git commands:
+    // those must fall through to the browser/app opener instead of running `git status`.
+    const gitCommandWord = /(?:^|[^a-z])git(?:$|[^a-z])/.test(lower) && !/(?:github|gitlab|gitea|gitkraken)/.test(lower)
+    if (gitCommandWord) {
       const gitCmd = lower.includes('status')
         ? 'git status'
         : lower.includes('diff')
@@ -2540,7 +2542,12 @@ LANGUAGE RULE: ${langDirective}`
     const isDirectKeyword = /^(?:youtube|steam|spotify|discord|chrome|calc|calculadora|notepad|obs|lol|valorant|cyberpunk|palworld|roblox|minecraft|fortnite)$/i.test(p)
 
     if (launchMatch || isDirectKeyword) {
-      const targetStr = launchMatch ? cleanAppRequest(launchMatch[1]) : p
+      // "open github in the browser" / "abre github en chrome": the browser mention is where to
+      // open it, not part of the site name. Strip it so the target is just "github".
+      const targetStr = (launchMatch ? cleanAppRequest(launchMatch[1]) : p)
+        .replace(/\s+(?:in|on|with|using|en|con|dentro\s+de|в|через)\s+(?:the\s+|my\s+|your\s+|el\s+|la\s+|mi\s+|tu\s+)?(?:browser|navegador|chrome|firefox|opera|brave|edge|internet|web|браузер\w*)\b.*$/i, '')
+        .replace(/\s+в\s+браузер\w*/i, '')
+        .trim()
       let appOrUrl = targetStr
       let url = ''
 

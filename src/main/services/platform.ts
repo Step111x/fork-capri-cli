@@ -279,6 +279,36 @@ export function launchLinuxApp(name: string): boolean {
   return false
 }
 
+/**
+ * Opens a web URL in a browser. On Linux she prefers Firefox over the system default (which on this
+ * setup is Chromium): give the target, query or a bare host and the helper builds the URL and launches
+ * Firefox, falling back to the default handler if Firefox isn't installed. On Windows/macOS the default
+ * handler is fine. `openWebUrl` is the single place all her web opens should go through.
+ */
+export function openWebUrl(target: string): boolean {
+  const raw = String(target || '').trim()
+  if (!raw) return false
+  // A bare host like "github" or "example.com" (no scheme) becomes https://; a search query stays a search
+  const isUrl = /^https?:\/\//i.test(raw) || /^[\w-]+(?:\.[\w-]+)+(?:[/?#].*)?$/.test(raw) || /^[\w-]+$/.test(raw)
+  const url = /^https?:\/\//i.test(raw)
+    ? raw
+    : /^(?:search|query):/i.test(raw)
+      ? `https://www.google.com/search?q=${encodeURIComponent(raw.replace(/^(?:search|query):/i, ''))}`
+      : isUrl
+        ? `https://${raw.replace(/^\/+/, '')}`
+        : `https://www.google.com/search?q=${encodeURIComponent(raw)}`
+  if (isLinux) {
+    for (const bin of ['firefox', 'firefox-esr']) {
+      const path = findOnPath(bin)
+      if (path) return detached(path, ['--new-tab', url])
+    }
+    // No Firefox: the system default handler
+    return detached('xdg-open', [url])
+  }
+  if (isMac) return detached('/usr/bin/open', [url])
+  return detached('cmd.exe', ['/c', 'start', '', url])
+}
+
 /** .desktop commands are shell syntax written by whoever installed the app */
 export function launchDesktopEntry(entry: DesktopEntry): boolean {
   return detached(entry.exec, [], true)

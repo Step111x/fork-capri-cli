@@ -18,6 +18,7 @@ import {
   listDesktopEntries,
   listProcessNames,
   matchDesktopEntry,
+  openWebUrl,
   startCommand
 } from '../../services/platform'
 import { searchYoutubeMusic, startYoutubeMusic } from '../../services/youtube-music'
@@ -82,7 +83,9 @@ export const CAPRI_TOOLS: ToolDefinition[] = [
       properties: {
         command: {
           type: 'string',
-          description: 'Exact command line string to execute (e.g. "git status", "npm test", "dir")'
+          description: isWindows
+            ? 'Exact command line string to execute in PowerShell (e.g. "git status", "npm test", "Get-Process", "Get-ChildItem")'
+            : 'Exact command line string to execute in bash (e.g. "git status", "npm test", "ls -la", "grep -r foo .", "ps aux", "df -h"). This is Linux: never use Windows commands like dir, PowerShell cmdlets, or backslash paths.'
         }
       },
       required: ['command']
@@ -164,7 +167,7 @@ export const CAPRI_TOOLS: ToolDefinition[] = [
       properties: {
         appOrUrl: {
           type: 'string',
-          description: 'Name of the app or game (e.g. "lol", "cyberpunk", "palworld", "spotify", "youtube", "obs", "chrome", "steam", "discord", "notepad", "calc") or website URL. Use "music" for music on the preferred platform unless the user explicitly requests Spotify, YouTube Music, or YouTube.'
+          description: 'Name of the app or game (e.g. "lol", "cyberpunk", "palworld", "spotify", "youtube", "obs", "browser", "steam", "discord", "notepad", "calc") or a website name/URL (e.g. "github", "reddit", "https://example.com"). On Linux websites open in Firefox; use appOrUrl: "browser" (or "browser_search") to open a webpage rather than naming a specific browser. Use "music" for music on the preferred platform unless the user explicitly requests Spotify, YouTube Music, or YouTube.'
         },
         query: {
           type: 'string',
@@ -586,9 +589,10 @@ export class ToolExecutor {
     try {
       const qLower = query.toLowerCase().trim()
       const results: string[] = []
-      const desktop = path.join(process.env.USERPROFILE || os.homedir(), 'Desktop')
-      const downloads = path.join(process.env.USERPROFILE || os.homedir(), 'Downloads')
-      const documents = path.join(process.env.USERPROFILE || os.homedir(), 'Documents')
+      const userProfile = process.env.USERPROFILE || os.homedir()
+      const desktop = path.join(userProfile, 'Desktop')
+      const downloads = path.join(userProfile, 'Downloads')
+      const documents = path.join(userProfile, 'Documents')
 
       const searchDirs = [startCwd, desktop, downloads, documents]
       const seen = new Set<string>()
@@ -681,11 +685,11 @@ export class ToolExecutor {
       }
       // Direct Web URLs
       if (/^https?:\/\//i.test(rawTarget)) {
-        await shell.openExternal(rawTarget)
+        openWebUrl(rawTarget)
         return { success: true, output: `Opened website: ${rawTarget}` }
       }
       if (/^https?:\/\//i.test(rawUrl)) {
-        await shell.openExternal(rawUrl)
+        openWebUrl(rawUrl)
         return { success: true, output: `Opened website: ${rawUrl}` }
       }
 
@@ -730,7 +734,7 @@ export class ToolExecutor {
         }
         // In the YouTube tab already open, if there is one, instead of a new tab every time
         const reused = !isMac && !isMusic && (await desktopController.openInSiteTab('YouTube', finalUrl).catch(() => false))
-        if (!reused) await shell.openExternal(finalUrl).catch(() => { exec(startCommand(finalUrl)) })
+        if (!reused && !openWebUrl(finalUrl)) exec(startCommand(finalUrl))
         if (songTitle) await startYoutubeMusic(songTitle)
         return { success: true, output: query ? `Playing "${query}" on ${name}: ${finalUrl}` : `Launched ${name} in your browser.` }
       }
@@ -776,7 +780,7 @@ export class ToolExecutor {
         if (searchQuery) {
           const searchUrl = `https://www.google.com/search?q=${encodeURIComponent(searchQuery)}`
           try {
-            await shell.openExternal(searchUrl)
+            openWebUrl(searchUrl)
           } catch {
             exec(startCommand(searchUrl))
           }
@@ -788,7 +792,7 @@ export class ToolExecutor {
 
         const dest = rawUrl || (target.includes('youtube') ? 'https://www.youtube.com' : 'https://google.com')
         try {
-          await shell.openExternal(dest)
+          openWebUrl(dest)
         } catch {
           exec(startCommand(dest))
         }
@@ -876,7 +880,7 @@ export class ToolExecutor {
                 })
               } else {
                 exec(`cmd.exe /c start "" "${spotifyUri}"`, (err) => {
-                  if (err) shell.openExternal(webUrl)
+                  if (err) openWebUrl(webUrl)
                   void playAfterColdStart()
                 })
               }
@@ -910,7 +914,7 @@ export class ToolExecutor {
       // Discord
       if (target.includes('discord')) {
         if (isLinux) {
-          if (!launchLinuxApp('discord')) await shell.openExternal('https://discord.com/app')
+          if (!launchLinuxApp('discord')) openWebUrl('https://discord.com/app')
           return { success: true, output: 'Launched Discord.' }
         }
         exec('cmd.exe /c start discord:', (_err) => {
@@ -972,8 +976,22 @@ export class ToolExecutor {
       if (isLinux) {
         if (launchLinuxApp(rawTarget)) return { success: true, output: `Launched application: ${rawTarget}` }
         if (/^[\w-]+(?:\.[\w-]+)+$/.test(rawTarget)) {
-          await shell.openExternal(`https://${rawTarget}`)
+          openWebUrl(rawTarget)
           return { success: true, output: `Opened website: ${rawTarget}` }
+        }
+        // A well-known site by its bare name ("github", "twitch", "reddit") has no dot and no
+        // desktop entry: open it as a website instead of asking where the app is.
+        const site = String(rawTarget).toLowerCase().replace(/[^a-z0-9-]/g, '')
+        const KNOWN_SITES = new Set([
+          'github', 'gitlab', 'gitea', 'google', 'youtube', 'youtubemusic', 'gmail', 'drive', 'maps',
+          'reddit', 'twitter', 'x', 'facebook', 'instagram', 'tiktok', 'twitch', 'discord', 'netflix',
+          'spotify', 'steam', 'amazon', 'wikipedia', 'stackoverflow', 'chatgpt', 'openai', 'claude',
+          'huggingface', 'npmjs', 'pypi', 'archlinux', 'altlinux', 'debian', 'ubuntu'
+        ])
+        if (KNOWN_SITES.has(site)) {
+          const host = site === 'youtubemusic' ? 'music.youtube.com' : site === 'gmail' ? 'mail.google.com' : site === 'maps' ? 'maps.google.com' : `${site}.com`
+          openWebUrl(`https://${host}`)
+          return { success: true, output: `Opened website: https://${host}` }
         }
         return await ToolExecutor.appNotFound(rawTarget, args)
       }
@@ -993,7 +1011,7 @@ export class ToolExecutor {
       const fullCmd = rawUrl ? `cmd.exe /c start "" "${rawTarget}" "${rawUrl}"` : `cmd.exe /c start "" "${rawTarget}"`
       exec(fullCmd, (_err) => {
         if (_err && rawTarget.includes('.')) {
-          shell.openExternal(`https://${rawTarget}`)
+          openWebUrl(rawTarget)
         }
       })
       return { success: true, output: `Launched application or command: ${rawTarget}` }
@@ -1252,7 +1270,7 @@ export class ToolExecutor {
   private static async linuxSpotify(query: string): Promise<{ success: boolean; output: string }> {
     const running = (await listProcessNames())?.has('spotify.exe')
     if (!running && !launchLinuxApp('spotify')) {
-      await shell.openExternal(query ? `https://open.spotify.com/search/${encodeURIComponent(query)}` : 'https://open.spotify.com')
+      openWebUrl(query ? `https://open.spotify.com/search/${encodeURIComponent(query)}` : 'https://open.spotify.com')
       return { success: true, output: 'The Spotify app is not installed here, so I opened the web player in the browser.' }
     }
 
