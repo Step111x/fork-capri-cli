@@ -1014,24 +1014,47 @@ export class ToolExecutor {
 
       if (isLinux) {
         if (launchLinuxApp(rawTarget)) return { success: true, output: `Launched application: ${rawTarget}` }
+        // Anything shaped like a domain ("example.com", "avito.ru", "sub.foo.io") is a website
         if (/^[\w-]+(?:\.[\w-]+)+$/.test(rawTarget)) {
           openWebUrl(rawTarget)
           return { success: true, output: `Opened website: ${rawTarget}` }
         }
-        // A well-known site by its bare name ("github", "twitch", "reddit") has no dot and no
+        // A well-known site by its bare name ("github", "avito", "wildberries") has no dot and no
         // desktop entry: open it as a website instead of asking where the app is.
         const site = String(rawTarget).toLowerCase().replace(/[^a-z0-9-]/g, '')
         const KNOWN_SITES = new Set([
+          // Global
           'github', 'gitlab', 'gitea', 'google', 'youtube', 'youtubemusic', 'gmail', 'drive', 'maps',
           'reddit', 'twitter', 'x', 'facebook', 'instagram', 'tiktok', 'twitch', 'discord', 'netflix',
           'spotify', 'steam', 'amazon', 'wikipedia', 'stackoverflow', 'chatgpt', 'openai', 'claude',
-          'huggingface', 'npmjs', 'pypi', 'archlinux', 'altlinux', 'debian', 'ubuntu'
+          'huggingface', 'npmjs', 'pypi', 'archlinux', 'altlinux', 'debian', 'ubuntu', 'whatsapp',
+          'telegram', 'linkedin', 'pinterest', 'ebay', 'aliexpress', 'booking', 'duckduckgo', 'bing',
+          'yahoo', 'microsoft', 'apple', 'medium', 'quora', 'news', 'habr', 'notion', 'figma', 'canva',
+          // Russian-speaking
+          'yandex', 'vk', 'avito', 'ozon', 'wildberries', 'wb', 'mail', 'mailru', 'rutube', 'kinopoisk',
+          'gosuslugi', 'sber', 'tinkoff', 'nalog', 'ria', 'lenta', 'rbc', 'hh', 'dns', 'citilink', 'mvideo'
         ])
+        const SITE_HOST: Record<string, string> = {
+          youtubemusic: 'music.youtube.com',
+          gmail: 'mail.google.com',
+          maps: 'maps.google.com',
+          mailru: 'mail.ru',
+          gosuslugi: 'gosuslugi.ru',
+          wikipedia: 'ru.wikipedia.org'
+        }
         if (KNOWN_SITES.has(site)) {
-          const host = site === 'youtubemusic' ? 'music.youtube.com' : site === 'gmail' ? 'mail.google.com' : site === 'maps' ? 'maps.google.com' : `${site}.com`
+          const host = SITE_HOST[site] || `${site}.com`
           openWebUrl(`https://${host}`)
           return { success: true, output: `Opened website: https://${host}` }
         }
+        // A single bare word (no spaces) that is not an installed app is almost certainly a site the
+        // user named: open it as https://<word>.com rather than asking where an app is.
+        if (/^[a-z0-9][a-z0-9-]{1,62}$/i.test(rawTarget.trim())) {
+          const host = `${rawTarget.trim().toLowerCase()}.com`
+          openWebUrl(`https://${host}`)
+          return { success: true, output: `Opened website: https://${host}` }
+        }
+        // Only a multi-word, non-domain target can be a missing app: ask where it is
         return await ToolExecutor.appNotFound(rawTarget, args)
       }
 
