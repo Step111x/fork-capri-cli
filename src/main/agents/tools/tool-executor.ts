@@ -23,6 +23,7 @@ import {
 } from '../../services/platform'
 import { searchYoutubeMusic, startYoutubeMusic } from '../../services/youtube-music'
 import { scriptPath } from '../../services/app-paths'
+import { opencodeBridge } from '../../services/opencode-bridge'
 import * as os from 'os'
 import * as fs from 'fs'
 import * as path from 'path'
@@ -89,6 +90,34 @@ export const CAPRI_TOOLS: ToolDefinition[] = [
         }
       },
       required: ['command']
+    }
+  },
+  {
+    name: 'opencode_task',
+    description:
+      'Hand a task to an opencode agent working in a specific project directory, and get its reply. You are the architect: you keep one opencode session per project and continue directing it across calls (same directory = same session). The task brief is sent in full, so write it as a complete, precise specification. Use for coding, refactors, reviews, multi-file work, research in a repo.',
+    parameters: {
+      type: 'object',
+      properties: {
+        directory: { type: 'string', description: 'Absolute path of the project to work in (the opencode session is per-directory).' },
+        task: { type: 'string', description: 'The complete technical brief for the agent: goal, context, constraints, what to produce, how to verify. Plain, unambiguous instructions (no slang).' },
+        title: { type: 'string', description: 'Optional short session title (defaults to the folder name).' }
+      },
+      required: ['directory', 'task']
+    }
+  },
+  {
+    name: 'opencode_status',
+    description: 'List the opencode sessions you are running over projects and whether their agents are busy or idle.',
+    parameters: { type: 'object', properties: {}, required: [] }
+  },
+  {
+    name: 'opencode_stop',
+    description: 'Stop the running opencode agent in a project directory (abort its current task).',
+    parameters: {
+      type: 'object',
+      properties: { directory: { type: 'string', description: 'Project directory whose agent to stop.' } },
+      required: ['directory']
     }
   },
   {
@@ -325,6 +354,24 @@ export class ToolExecutor {
       switch (name) {
         case 'run_cli_agent': {
           return await ToolExecutor.runCliAgent(args, cwd)
+        }
+        case 'opencode_task': {
+          const directory = String(args.directory || cwd).trim()
+          const task = String(args.task || '').trim()
+          if (!task) return { success: false, output: 'Error: no task provided.' }
+          const r = await opencodeBridge.prompt(directory, task, { title: args.title ? String(args.title) : undefined })
+          return r.ok
+            ? { success: true, output: `opencode (${directory}) replied:\n${r.reply}` }
+            : { success: false, output: `opencode task failed: ${r.message}` }
+        }
+        case 'opencode_status': {
+          const st = await opencodeBridge.status()
+          return { success: st.ok, output: st.output }
+        }
+        case 'opencode_stop': {
+          const directory = String(args.directory || cwd).trim()
+          const r = await opencodeBridge.abort(directory)
+          return { success: r.ok, output: r.message }
         }
         case 'clipboard_read': {
           const text = clipboard.readText().trim()
