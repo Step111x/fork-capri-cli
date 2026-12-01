@@ -26,7 +26,7 @@ import { scriptPath } from '../../services/app-paths'
 import * as os from 'os'
 import * as fs from 'fs'
 import * as path from 'path'
-import { exec } from '../../services/hidden-process'
+import { exec, spawn } from '../../services/hidden-process'
 import { shellCommandFor } from './content-tool-calls'
 import { app, shell } from 'electron'
 import { consciousnessService } from '../../services/consciousness-service'
@@ -89,6 +89,33 @@ export const CAPRI_TOOLS: ToolDefinition[] = [
         }
       },
       required: ['command']
+    }
+  },
+  {
+    name: 'run_cli_agent',
+    description:
+      'Delegate a task to another command-line AI agent (a "sub-architect") installed on this machine, such as "opencode", "claude", "codex" or "aider", and read its answer. Use this to hand off a coding/planning/research task to a specialist CLI agent and bring its result back. You control it like a teammate: give a clear task, a working directory, and optionally the binary name.',
+    parameters: {
+      type: 'object',
+      properties: {
+        agent: {
+          type: 'string',
+          description: 'CLI agent to run: "opencode", "claude", "codex", "aider", or an explicit executable. Defaults to "opencode".'
+        },
+        task: {
+          type: 'string',
+          description: 'The full natural-language task/instruction for that agent (what to build, plan, review or answer).'
+        },
+        workdir: {
+          type: 'string',
+          description: 'Directory the agent runs in (relative or absolute). Defaults to the current workspace.'
+        },
+        extraArgs: {
+          type: 'string',
+          description: 'Optional extra CLI flags passed verbatim, e.g. "--model sonnet" or "-p". For opencode the task is passed with "-p".'
+        }
+      },
+      required: ['task']
     }
   },
   {
@@ -298,6 +325,9 @@ export class ToolExecutor {
   ): Promise<{ success: boolean; output: string }> {
     try {
       switch (name) {
+        case 'run_cli_agent': {
+          return await ToolExecutor.runCliAgent(args, cwd)
+        }
         case 'media_control': {
           const action = String(args.action || 'next') as 'next' | 'prev' | 'play' | 'pause' | 'play_pause'
           return await ToolExecutor.mediaControl(action, resolveMusicPlatform(String(args.appOrUrl || '')))
@@ -622,6 +652,74 @@ export class ToolExecutor {
     } catch (err: any) {
       return { success: false, output: `Failed to fetch web page ${url}: ${err?.message || err}` }
     }
+  }
+
+  /**
+   * Runs another command-line AI agent (a "sub-architect": opencode, claude, codex, aider...) with a
+   * task and returns what it printed. The agent is a real CLI on this machine; her job is to brief it,
+   * let it work in a directory, then read back its answer and relay it. Never interactive: it runs in
+   * non-interactive mode with a timeout, and only its stdout/stderr text comes back.
+   */
+  public static async runCliAgent(args: Record<string, unknown>, cwd: string): Promise<{ success: boolean; output: string }> {
+    const which = String(args.agent || 'opencode').trim().toLowerCase()
+    const task = String(args.task || '').trim()
+    if (!task) return { success: false, output: 'Error: no task given to the CLI agent.' }
+    const workdir = args.workdir ? ToolExecutor.resolvePath(String(args.workdir), cwd) : cwd
+    const extra = String(args.extraArgs || '').trim()
+
+    // How each known agent is asked to do one task non-interactively and print the result
+    const AGENTS: Record<string, string[]> = {
+      opencode: ['run', task],
+      claude: ['-p', task],
+      codex: ['exec', task],
+      aider: ['--message', task, '--yes', '--no-auto-commits'],
+      goose: ['run', '-t', task],
+      gemini: ['-p', task]
+    }
+    const isKnown = which in AGENTS
+    // Known agent: its own non-interactive args, then any extra flags. Explicit binary: extra flags, then task.
+    const finalArgs = isKnown
+      ? [...AGENTS[which], ...(extra ? extra.split(/\s+/) : [])]
+      : [...(extra ? extra.split(/\s+/) : []), task]
+
+    return await new Promise((resolve) => {
+      let out = ''
+      let err = ''
+      let done = false
+      const finish = (success: boolean, message: string) => {
+        if (done) return
+        done = true
+        resolve({ success, output: message })
+      }
+      let child: ReturnType<typeof spawn>
+      try {
+        child = spawn(which, finalArgs, { cwd: workdir, env: process.env, shell: false })
+      } catch (e: any) {
+        return finish(false, `Could not start the CLI agent "${which}": ${e?.message || e}`)
+      }
+      const timer = setTimeout(() => {
+        try { child.kill('SIGTERM') } catch {}
+        finish(false, `The CLI agent "${which}" is still running after 5 minutes and was stopped. Partial output:\n${(out || err).slice(-3000)}`)
+      }, 5 * 60 * 1000)
+      child.stdout?.on('data', (d) => { out += String(d) })
+      child.stderr?.on('data', (d) => { err += String(d) })
+      child.on('error', (e: any) => {
+        clearTimeout(timer)
+        finish(false, `Could not run "${which}": ${e?.message || e}. Is it installed and on PATH?`)
+      })
+      child.on('close', (code) => {
+        clearTimeout(timer)
+        const text = (out || '').trim()
+        const errText = (err || '').trim()
+        const combined = text || errText
+        const trimmed = combined.length > 8000 ? combined.slice(-8000) : combined
+        if (code === 0 || text) {
+          finish(true, `CLI agent "${which}" (${workdir}) finished${code === 0 ? '' : ` with code ${code}`}:\n${trimmed || '(no output)'}`)
+        } else {
+          finish(false, `CLI agent "${which}" failed with code ${code}:\n${trimmed || '(no output)'}`)
+        }
+      })
+    })
   }
 
   public static async findFiles(query: string, startCwd: string): Promise<{ success: boolean; output: string }> {
