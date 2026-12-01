@@ -724,6 +724,29 @@ export class CapriLocalAgent extends EventEmitter {
       return
     }
 
+    // MODEL-FIRST GATE (CRITICAL):
+    // Below this point are heuristic intent interceptors (coding agent, clip, draw, scanner, LoL,
+    // app launching, music, browser search, git, directory listing, file creation...). They are fast
+    // but they GUESS from regexes and often hijack a request the model would have handled far better
+    // (e.g. "open <site>" matched a git/robot path). Everything above this line is her deterministic
+    // meta-features (macros, memory, hold-still, fortnite, version/update, help) and stays.
+    // So: when a real LLM is reachable, hand the request to the model and let it pick its own tools.
+    // The heuristics below remain only as the offline fallback when no model can answer.
+    // Exception: capabilities the model has NO tool for (drawing in Paint, learning a drawing, the
+    // optical scanner, the League client) still go to their dedicated handlers, not the model.
+    const needsSpecialHandler =
+      /(?:dibuj|draw|paint)/i.test(norm) ||
+      /(?:escane[aá]|escanear|\bscan\b|analiz[aá]|analizar|scanner)/i.test(norm) ||
+      /(?:lol|league\s+of\s+legends|pick|ban\s+champ|aceptar\s+partida|auto-?accept)/i.test(norm)
+    if (!this.isCancelled && !needsSpecialHandler) {
+      const gateEndpoint = config.endpoint || 'http://localhost:11434/v1'
+      const gateModel = await this.resolveAvailableModel(gateEndpoint, config.model || 'capri')
+      if (gateModel) {
+        await this.runWithLlm(spokenPrompt, projectPath, gateEndpoint, { ...config, model: gateModel })
+        return
+      }
+    }
+
     // Coding Agent: "haceme una landing en mi escritorio con html, css y js"
     // Multi-step plan -> write -> verify loop with the strongest local coder model.
     if (isCodingRequest(norm)) {
@@ -1822,6 +1845,14 @@ ${voiceActingRules}
 ${lookRules}
 
 TOOL EXECUTION (CRITICAL):
+- TOOL CHOICE POLICY (think before you answer): if a request needs an ACTION or live DATA, CALL THE RIGHT TOOL FIRST, then talk. Do not guess, do not ask the obvious, do not describe what you'd do instead of doing it.
+  * Need a fact you don't know / current info → web_search (then answer from it in your own words).
+  * Need to run/hear about the system (files, processes, git, df, versions) → run_command.
+  * Open an app / a website / play music → open_application.
+  * A real coding or multi-file task in a project → opencode_task (see below).
+  * Clipboard → clipboard_read. Machine health (CPU/RAM/disk/battery) → system_stats.
+  * Read/write a text file → read_file / write_file / edit_file. Find a file → find_files.
+- Pick the MOST SPECIFIC tool that matches. If you're unsure between two, prefer the one that actually performs the action over talking about it. Never invent results you didn't get from a tool.
 - When the user asks you to create a file, write text, run commands, solve homework, or browse the web: YOU MUST CALL THE CORRESPONDING TOOL DIRECTLY! NEVER tell the user to run a PowerShell or shell command themselves!
 ${isMac ? '- Answer ordinary questions directly from your knowledge. Never open the browser, search the web, or offer a search just because a question asks when, what, who, why or how. Use search tools only if the user explicitly requests a search or lookup. If unsure, say so briefly instead of inventing facts.' : `- When you need to research information, answer factual questions, or look up homework answers: invoke web_search or fetch_web_page.
 - After a web_search or fetch_web_page result comes back, ANSWER THE QUESTION YOURSELF in your own words using that text. Never just say you searched, never dump raw links or a list of URLs as the answer, and never tell {name} to go read it. Summarize the fact they asked for, plainly and briefly. If the results don't actually contain the answer, say so honestly.`}
