@@ -262,6 +262,9 @@ export class CapriLocalAgent extends EventEmitter {
   private ownLines: { text: string; why?: string; at: number }[] = []
   private currentPrompt = ''
   private conversationHistory: { role: 'system' | 'user' | 'assistant' | 'tool'; content?: string; tool_calls?: any[]; tool_call_id?: string; name?: string }[] = []
+  /** Rolling summary of the messages that fell off the front of the history in a long session */
+  private rollingSummary = ''
+  private summaryInFlight = false
 
   /** The request to the model in progress, so cancelling stops it too */
   private llmRequest: AbortController | null = null
@@ -280,6 +283,57 @@ export class CapriLocalAgent extends EventEmitter {
   }
 
   /**
+   * Folds the messages that just fell off the front of the history into the rolling summary.
+   * Best-effort and off the reply path: it never blocks the answer and silently keeps the old summary
+   * if the model is unavailable. Keeps a long session coherent without keeping every message.
+   */
+  private async foldIntoSummary(
+    dropped: { role: string; content?: string }[],
+    config: { endpoint?: string; model?: string; apiKey?: string }
+  ): Promise<void> {
+    if (this.summaryInFlight || !dropped.length) return
+    const transcript = dropped
+      .filter((m) => (m.role === 'user' || m.role === 'assistant') && m.content)
+      .map((m) => `${m.role === 'user' ? 'User' : 'Capri'}: ${String(m.content).slice(0, 400)}`)
+      .join('\n')
+    if (!transcript.trim()) return
+    this.summaryInFlight = true
+    try {
+      const endpoint = (config.endpoint || 'http://localhost:11434/v1').replace(/\/+$/, '')
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+      if (config.apiKey) headers['Authorization'] = `Bearer ${config.apiKey}`
+      const res = await llmFetch(`${endpoint}/chat/completions`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          model: config.model || 'qwen2.5-coder:7b',
+          temperature: 0.2,
+          max_tokens: 400,
+          messages: [
+            {
+              role: 'system',
+              content:
+                'You compress a chat between a user and Capri into a short running summary. Keep only durable facts: what the user is working on, decisions, names, preferences, open tasks and anything still relevant. Drop small talk. Write in the language the user uses. No emojis, no markdown. Keep it under 120 words.'
+            },
+            {
+              role: 'user',
+              content: `${this.rollingSummary ? `Previous summary:\n${this.rollingSummary}\n\n` : ''}New messages to fold in:\n${transcript}\n\nReturn the updated summary only.`
+            }
+          ]
+        })
+      })
+      if (!res.ok) return
+      const data = (await res.json()) as { choices?: { message?: { content?: string } }[] }
+      const text = String(data.choices?.[0]?.message?.content || '').trim()
+      if (text) this.rollingSummary = text.slice(0, 1200)
+    } catch {
+      // keep the previous summary
+    } finally {
+      this.summaryInFlight = false
+    }
+  }
+
+  /**
    * startup: her window just opened. The chat on screen starts empty, but the saved conversation
    * comes back with her first answer. Otherwise it's "new chat": the saved thread goes too, and what
    * she knows about the user stays.
@@ -287,6 +341,7 @@ export class CapriLocalAgent extends EventEmitter {
   public clearHistory(startup = false): void {
     this.conversationHistory = []
     this.ownLines = []
+    this.rollingSummary = ''
     this.threadRestored = !startup
     if (!startup) memoryService.clearThread()
   }
@@ -1885,11 +1940,22 @@ LANGUAGE RULE: ${langDirective}`
 
     // Keep history within a sane number of turns. Cloud models have very large context windows,
     // so 80 messages keeps a real conversation in view instead of dropping it after 20.
+    // What falls off the front is folded into a rolling summary instead of being lost, so she keeps
+    // the thread of a long session (see foldIntoSummary).
     if (this.conversationHistory.length > MAX_HISTORY_MESSAGES) {
+      const dropped = this.conversationHistory.slice(1, this.conversationHistory.length - (MAX_HISTORY_MESSAGES - 1))
       this.conversationHistory = [
         this.conversationHistory[0],
         ...this.conversationHistory.slice(this.conversationHistory.length - (MAX_HISTORY_MESSAGES - 1))
       ]
+      void this.foldIntoSummary(dropped, config)
+      // The rolling summary rides along as a system note, refreshed from the previous fold
+      if (this.rollingSummary) {
+        this.conversationHistory.splice(1, 0, {
+          role: 'system',
+          content: `EARLIER IN THIS SESSION (older messages, summarized so you don't lose the thread; treat as true context):\n${this.rollingSummary}`
+        })
+      }
     }
 
     let iterations = 0
