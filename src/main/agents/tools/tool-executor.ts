@@ -28,7 +28,7 @@ import * as fs from 'fs'
 import * as path from 'path'
 import { exec, spawn } from '../../services/hidden-process'
 import { shellCommandFor } from './content-tool-calls'
-import { app, shell } from 'electron'
+import { app, shell, clipboard } from 'electron'
 import { consciousnessService } from '../../services/consciousness-service'
 import { resolveMusicPlatform, musicPlatformName, type PlaybackPlatform } from '../../services/music-platform'
 import { launchMacApp, quitMacApp } from '../../services/mac-desktop'
@@ -98,25 +98,23 @@ export const CAPRI_TOOLS: ToolDefinition[] = [
     parameters: {
       type: 'object',
       properties: {
-        agent: {
-          type: 'string',
-          description: 'CLI agent to run: "opencode", "claude", "codex", "aider", or an explicit executable. Defaults to "opencode".'
-        },
-        task: {
-          type: 'string',
-          description: 'The full natural-language task/instruction for that agent (what to build, plan, review or answer).'
-        },
-        workdir: {
-          type: 'string',
-          description: 'Directory the agent runs in (relative or absolute). Defaults to the current workspace.'
-        },
-        extraArgs: {
-          type: 'string',
-          description: 'Optional extra CLI flags passed verbatim, e.g. "--model sonnet" or "-p". For opencode the task is passed with "-p".'
-        }
+        agent: { type: 'string', description: 'CLI agent: "opencode", "claude", "codex", "aider", or an explicit executable. Defaults to "opencode".' },
+        task: { type: 'string', description: 'The full natural-language task/instruction for that agent.' },
+        workdir: { type: 'string', description: 'Directory the agent runs in. Defaults to the current workspace.' },
+        extraArgs: { type: 'string', description: 'Optional extra CLI flags, e.g. "--model sonnet".' }
       },
       required: ['task']
     }
+  },
+  {
+    name: 'clipboard_read',
+    description: 'Read the current text in the system clipboard. Answers "what did I copy", "what is in my clipboard".',
+    parameters: { type: 'object', properties: {}, required: [] }
+  },
+  {
+    name: 'system_stats',
+    description: 'Report live system health: CPU, memory, disk usage, load, uptime, battery. Use for "how is my PC doing", "ram", "battery", "disk space".',
+    parameters: { type: 'object', properties: {}, required: [] }
   },
   {
     name: 'read_file',
@@ -327,6 +325,13 @@ export class ToolExecutor {
       switch (name) {
         case 'run_cli_agent': {
           return await ToolExecutor.runCliAgent(args, cwd)
+        }
+        case 'clipboard_read': {
+          const text = clipboard.readText().trim()
+          return { success: true, output: text ? `Clipboard contents:\n${text.slice(0, 4000)}` : 'The clipboard is empty (no text).' }
+        }
+        case 'system_stats': {
+          return await ToolExecutor.systemStats()
         }
         case 'media_control': {
           const action = String(args.action || 'next') as 'next' | 'prev' | 'play' | 'pause' | 'play_pause'
@@ -720,6 +725,44 @@ export class ToolExecutor {
         }
       })
     })
+  }
+
+  /** Live system health: CPU, memory, disk, load, uptime, battery (Linux/macOS/Windows best-effort) */
+  public static async systemStats(): Promise<{ success: boolean; output: string }> {
+    try {
+      const lines: string[] = []
+      const total = os.totalmem()
+      const free = os.freemem()
+      const used = total - free
+      const pct = (n: number, d: number) => d > 0 ? Math.round((n / d) * 100) : 0
+      const gb = (b: number) => (b / 1024 ** 3).toFixed(1)
+      lines.push(`CPU: ${os.cpus().length} cores, load ${os.loadavg().map((l) => l.toFixed(2)).join(' / ')} (1/5/15 min)`)
+      lines.push(`Memory: ${gb(used)} GB used of ${gb(total)} GB (${pct(used, total)}%)`)
+      lines.push(`Uptime: ${(os.uptime() / 3600).toFixed(1)} hours`)
+      try {
+        const df = await new Promise<string>((resolve) => {
+          exec('df -h /', (_e: unknown, out: unknown) => resolve(String(out || '')))
+        })
+        const dfLine = df.split('\n').find((l) => /%/.test(l)) || ''
+        if (dfLine) lines.push(`Disk (/): ${dfLine.trim()}`)
+      } catch {}
+      // Battery (laptops)
+      try {
+        const fsMod = require('fs') as typeof import('fs')
+        const bats = ['BAT0', 'BAT1'].filter((b) => {
+          try { return fsMod.existsSync(`/sys/class/power_supply/${b}/capacity`) } catch { return false }
+        })
+        for (const b of bats) {
+          const cap = fsMod.readFileSync(`/sys/class/power_supply/${b}/capacity`, 'utf-8').trim()
+          let status = ''
+          try { status = fsMod.readFileSync(`/sys/class/power_supply/${b}/status`, 'utf-8').trim() } catch {}
+          lines.push(`Battery ${b}: ${cap}%${status ? ` (${status})` : ''}`)
+        }
+      } catch {}
+      return { success: true, output: `System stats:\n${lines.join('\n')}` }
+    } catch (err: any) {
+      return { success: false, output: `Could not read system stats: ${err?.message || err}` }
+    }
   }
 
   public static async findFiles(query: string, startCwd: string): Promise<{ success: boolean; output: string }> {
